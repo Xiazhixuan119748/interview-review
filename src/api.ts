@@ -55,9 +55,8 @@ export async function retryAllFailedReviews(): Promise<{ ok: boolean; count: num
 export async function updateReview(
   id: string,
   patch: Partial<Pick<InterviewReview, 'company' | 'role' | 'round' | 'interviewDate' | 'notes'>> & {
-    actionPlan?: InterviewReview['analysis'] extends null
-      ? never
-      : NonNullable<InterviewReview['analysis']>['actionPlan'];
+    actionPlan?: NonNullable<InterviewReview['analysis']>['actionPlan'];
+    qaList?: NonNullable<InterviewReview['analysis']>['qaList'];
   }
 ): Promise<InterviewReview> {
   const res = await fetch(`/api/reviews/${encodeURIComponent(id)}`, {

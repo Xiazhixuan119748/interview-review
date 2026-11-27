@@ -754,7 +754,7 @@ app.patch('/api/reviews/:id', async (req, res) => {
   const review = await getReviewById(req.params.id);
   if (!review) return res.status(404).json({ error: '未找到该复盘记录' });
 
-  const { company, role, round, interviewDate, notes, actionPlan } = req.body || {};
+  const { company, role, round, interviewDate, notes, actionPlan, qaList } = req.body || {};
   if (typeof company === 'string') review.company = company.trim() || review.company;
   if (typeof role === 'string') review.role = role.trim() || review.role;
   if (typeof round === 'string') review.round = round.trim() || review.round;
@@ -762,6 +762,10 @@ app.patch('/api/reviews/:id', async (req, res) => {
   if (typeof notes === 'string') review.notes = notes;
   if (Array.isArray(actionPlan) && review.analysis) {
     review.analysis.actionPlan = actionPlan;
+    review.markdownReport = generateMarkdownReport(review);
+  }
+  if (Array.isArray(qaList) && review.analysis) {
+    review.analysis.qaList = qaList;
     review.markdownReport = generateMarkdownReport(review);
   }
   review.updatedAt = new Date().toISOString();

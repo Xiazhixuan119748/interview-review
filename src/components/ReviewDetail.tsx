@@ -12,8 +12,10 @@ import {
   Lightbulb,
   Loader2,
   MessageSquareText,
+  Pencil,
   Play,
   RefreshCw,
+  Save,
   Settings,
   Square,
   ThumbsUp,
@@ -51,6 +53,9 @@ export default function ReviewDetail({
   const [activeTab, setActiveTab] = useState<'qa' | 'actions' | 'transcript' | 'markdown'>('qa');
   const [qaFilter, setQaFilter] = useState<MainCategory>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [editingQaId, setEditingQaId] = useState<string | null>(null);
+  const [editingRefText, setEditingRefText] = useState('');
+  const [savingRef, setSavingRef] = useState(false);
   const [reanalyzing, setReanalyzing] = useState(false);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
 
@@ -100,6 +105,21 @@ export default function ReviewDetail({
     );
     const updated = await updateReview(review.id, { actionPlan: nextPlan });
     onUpdated(updated);
+  }
+
+  async function handleSaveReferenceAnswer(qaId: string) {
+    if (!review.analysis) return;
+    setSavingRef(true);
+    try {
+      const nextQaList = review.analysis.qaList.map((item) =>
+        item.id === qaId ? { ...item, referenceAnswer: editingRefText } : item
+      );
+      const updated = await updateReview(review.id, { qaList: nextQaList });
+      onUpdated(updated);
+      setEditingQaId(null);
+    } finally {
+      setSavingRef(false);
+    }
   }
 
   async function handleReanalyze() {
@@ -508,34 +528,79 @@ export default function ReviewDetail({
                         </div>
                       </div>
 
-                      {qa.referenceAnswer && (
+                      {(qa.referenceAnswer || editingQaId === qa.id) && (
                         <div className="mt-3 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4">
-                          <div className="mb-1.5 flex items-center justify-between">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
                             <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-800">
                               <CheckCircle2 className="h-3.5 w-3.5" />
                               参考高分示范回答（可直接内化背诵）
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => handleCopy(qa.referenceAnswer, qa.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"
-                            >
-                              {copiedId === qa.id ? (
+                            <div className="flex items-center gap-1.5">
+                              {editingQaId === qa.id ? (
                                 <>
-                                  <Check className="h-3 w-3" />
-                                  已复制
+                                  <button
+                                    type="button"
+                                    disabled={savingRef}
+                                    onClick={() => handleSaveReferenceAnswer(qa.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                                  >
+                                    <Save className="h-3 w-3" />
+                                    {savingRef ? '保存中...' : '保存'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingQaId(null)}
+                                    className="rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+                                  >
+                                    取消
+                                  </button>
                                 </>
                               ) : (
                                 <>
-                                  <Copy className="h-3 w-3" />
-                                  复制话术
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingQaId(qa.id);
+                                      setEditingRefText(qa.referenceAnswer);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200 hover:bg-slate-50"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    微调话术
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopy(qa.referenceAnswer, qa.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"
+                                  >
+                                    {copiedId === qa.id ? (
+                                      <>
+                                        <Check className="h-3 w-3" />
+                                        已复制
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3 w-3" />
+                                        复制话术
+                                      </>
+                                    )}
+                                  </button>
                                 </>
                               )}
-                            </button>
+                            </div>
                           </div>
-                          <p className="whitespace-pre-line text-sm leading-relaxed text-emerald-950">
-                            {qa.referenceAnswer}
-                          </p>
+                          {editingQaId === qa.id ? (
+                            <textarea
+                              rows={6}
+                              value={editingRefText}
+                              onChange={(e) => setEditingRefText(e.target.value)}
+                              className="w-full rounded-lg border border-emerald-300 bg-white p-3 text-sm leading-relaxed text-slate-900 focus:border-emerald-500 focus:outline-none"
+                            />
+                          ) : (
+                            <p className="whitespace-pre-line text-sm leading-relaxed text-emerald-950">
+                              {qa.referenceAnswer}
+                            </p>
+                          )}
                         </div>
                       )}
                     </div>
