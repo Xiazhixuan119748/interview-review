@@ -1,4 +1,10 @@
-import type { AppSettings, CandidateProfile, InterviewReview } from './types';
+import type {
+  AppSettings,
+  CandidateProfile,
+  InterviewReview,
+  ProjectItem,
+  QuestionClusterReport,
+} from './types';
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -127,6 +133,29 @@ export async function fetchProjectLink(url: string): Promise<{ content: string; 
     body: JSON.stringify({ url }),
   });
   return handleResponse<{ content: string; source: string }>(res);
+}
+
+export async function summarizeProjectWithAI(
+  project: ProjectItem
+): Promise<{ summary: string; highlights: string }> {
+  const res = await fetch('/api/profile/summarize-project', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project }),
+  });
+  return handleResponse<{ summary: string; highlights: string }>(res);
+}
+
+export async function fetchQuestionClusters(): Promise<QuestionClusterReport | null> {
+  const res = await fetch('/api/question-bank/clusters');
+  return handleResponse<QuestionClusterReport | null>(res);
+}
+
+export async function generateQuestionClusters(): Promise<QuestionClusterReport> {
+  const res = await fetch('/api/question-bank/clusters', {
+    method: 'POST',
+  });
+  return handleResponse<QuestionClusterReport>(res);
 }
 
 export async function importBackup(

@@ -25,8 +25,15 @@ import {
   sanitizeSettingsForClient,
   loadProfile,
   saveProfile,
+  loadQuestionClusters,
+  saveQuestionClusters,
 } from './storage.mjs';
-import { analyzeInterview, generateMarkdownReport } from './analyzer.mjs';
+import {
+  analyzeInterview,
+  generateMarkdownReport,
+  summarizeProjectWithAI,
+  clusterQuestionsWithAI,
+} from './analyzer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -508,6 +515,40 @@ app.post('/api/profile/fetch-link', async (req, res) => {
     res.json({ source: rawUrl, content: cleaned });
   } catch (err) {
     res.status(500).json({ error: `抓取项目链接失败：${err.message || '网络超时'}` });
+  }
+});
+
+app.post('/api/profile/summarize-project', async (req, res) => {
+  try {
+    const { project } = req.body || {};
+    if (!project || typeof project !== 'object') {
+      return res.status(400).json({ error: '缺少项目数据' });
+    }
+    const settings = await loadSettings();
+    const distilled = await summarizeProjectWithAI(project, settings);
+    res.json(distilled);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'AI 提炼项目失败' });
+  }
+});
+
+app.get('/api/question-bank/clusters', async (_req, res) => {
+  const saved = await loadQuestionClusters();
+  res.json(saved);
+});
+
+app.post('/api/question-bank/clusters', async (_req, res) => {
+  try {
+    const [reviews, profile, settings] = await Promise.all([
+      loadReviews(),
+      loadProfile(),
+      loadSettings(),
+    ]);
+    const result = await clusterQuestionsWithAI(reviews, profile, settings);
+    await saveQuestionClusters(result);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'AI 合并高频考题失败' });
   }
 });
 

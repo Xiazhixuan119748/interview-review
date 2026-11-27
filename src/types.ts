@@ -92,3 +92,30 @@ export interface CandidateProfile {
   projects: ProjectItem[];
   updatedAt: string;
 }
+
+export interface QuestionCluster {
+  id: string;
+  canonicalQuestion: string;
+  bucket: 'bagu' | 'project' | 'internship' | 'algorithm' | 'other';
+  frequency: number;
+  avgScore: number;
+  companies: string[];
+  commonIssues: string[];
+  ultimateAnswer: string;
+  matchedQuestions: Array<{
+    reviewId: string;
+    company: string;
+    role: string;
+    round: string;
+    question: string;
+    score: number;
+  }>;
+}
+
+export interface QuestionClusterReport {
+  generatedAt: string;
+  totalReviews: number;
+  totalQuestions: number;
+  generatedSummary: string;
+  clusters: QuestionCluster[];
+}

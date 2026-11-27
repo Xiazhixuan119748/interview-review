@@ -215,19 +215,37 @@ function buildUserContext(review, profile = null) {
     const hasResume = Boolean(profile.resumeText && profile.resumeText.trim());
     const hasProjects = Array.isArray(profile.projects) && profile.projects.length > 0;
     if (hasResume || hasProjects) {
+      const searchCorpus = `${review.company || ''} ${review.role || ''} ${review.notes || ''} ${review.transcript || ''}`.toLowerCase();
       lines.push('\n========== 【求职者真实简历与项目知识库（事实基准，请严格对齐，禁止编造）】 ==========');
       if (hasResume) {
-        lines.push(`【求职者简历全文】\n${profile.resumeText}`);
+        lines.push(`【求职者简历全文】\n${profile.resumeText.slice(0, 15000)}`);
       }
       if (hasProjects) {
-        lines.push('\n【求职者核心项目与自己总结的重难点】');
+        lines.push('\n【求职者核心项目、论文/仓库链接与真实实现细节】');
         profile.projects.forEach((p, idx) => {
           lines.push(`\n--- 项目 ${idx + 1}：${p.name || '未命名项目'} ---`);
-          if (p.url) lines.push(`项目链接：${p.url}`);
-          if (p.summary) lines.push(`项目简介与个人分工：${p.summary}`);
-          if (p.highlights) lines.push(`求职者总结的重难点/方案权衡/真实指标：\n${p.highlights}`);
+          if (p.url) lines.push(`项目/论文链接：${p.url}`);
+          if (p.summary) lines.push(`项目简介与核心架构：${p.summary}`);
+          if (p.highlights) lines.push(`项目重难点/方案权衡/真实指标：\n${p.highlights}`);
           if (p.fetchedContent) {
-            lines.push(`项目文档/README 全文：\n${p.fetchedContent}`);
+            // Smart context budgeting so huge 1.6MB repos never blow up LLM context limits
+            // Prioritize projects explicitly mentioned in this interview
+            const tokens = String(p.name || '')
+              .toLowerCase()
+              .split(/[\s\-_/]+/)
+              .filter((t) => t.length >= 2);
+            const mentioned = tokens.some((t) => searchCorpus.includes(t));
+            const maxExcerpt = p.summary && p.highlights
+              ? mentioned
+                ? 8000
+                : 2500
+              : mentioned
+                ? 18000
+                : 6000;
+            const excerpt = p.fetchedContent.slice(0, maxExcerpt);
+            lines.push(
+              `项目原始文档/源码摘录${p.fetchedContent.length > maxExcerpt ? `（已智能截取前 ${maxExcerpt} 字，完整文档共 ${p.fetchedContent.length} 字）` : ''}：\n${excerpt}`
+            );
           }
         });
       }
@@ -1251,6 +1269,208 @@ async function analyzeWithDemo(review, onProgress) {
         done: false,
       },
     ],
+  };
+}
+
+// Generic helper to call configured LLM (OpenAI streaming or Gemini) returning JSON
+async function callConfiguredJsonLLM(settings, systemPrompt, userPrompt) {
+  if (settings.provider === 'gemini' && settings.geminiApiKey) {
+    const apiKey = settings.geminiApiKey;
+    const model = settings.geminiModel || 'gemini-2.5-flash';
+    const endpoint = apiKey.startsWith('AQ.')
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }],
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
+      }),
+    });
+    if (!res.ok) throw new Error(`Gemini 调用失败 (${res.status}): ${(await res.text()).slice(0, 200)}`);
+    const json = await res.json();
+    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const cleaned = raw.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+    return JSON.parse(cleaned);
+  }
+
+  if (settings.provider === 'openai' && settings.openaiApiKey) {
+    const baseUrl = (settings.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const model = settings.openaiModel || 'gpt-6.2-sol';
+    const omitTemp = /^(gpt-[56]|o[1-9])/i.test(model);
+    const payload = {
+      model,
+      stream: true,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+    };
+    if (!omitTemp) payload.temperature = 0.2;
+
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${settings.openaiApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`大模型调用失败 (${res.status}): ${(await res.text()).slice(0, 200)}`);
+
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    let text = '';
+    if (ct.includes('text/event-stream') && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const rl of lines) {
+          const line = rl.trim();
+          if (!line.startsWith('data:')) continue;
+          const ds = line.slice(5).trim();
+          if (!ds || ds === '[DONE]') continue;
+          try {
+            const c = JSON.parse(ds);
+            const d = c.choices?.[0]?.delta?.content;
+            if (typeof d === 'string') text += d;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } else {
+      const j = await res.json();
+      text = j.choices?.[0]?.message?.content || '';
+    }
+    const cleaned = text.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
+    return JSON.parse(cleaned);
+  }
+
+  throw new Error('请先在设置中配置真实的 OpenAI 或 Gemini API Key。');
+}
+
+export async function summarizeProjectWithAI(project, settings) {
+  const sourceText = String(project.fetchedContent || '').slice(0, 45000);
+  if (!sourceText.trim()) {
+    throw new Error(`项目「${project.name}」还没有抓取内容或上传代码，请先点击「抓取内容」或「上传项目文件夹」。`);
+  }
+  const sys = `你是资深技术架构师与大厂面试官。请严格根据提供的真实论文/仓库源码内容，为求职者提炼一份**100%忠于原文、零编造**的面试项目事实卡。严格返回 JSON：
+{
+  "summary": "200-400字：清晰概括项目背景、核心架构、关键模块名称与技术栈（只写原文真实存在的内容）",
+  "highlights": "500-900字：分点列出 1) 核心技术重难点与实现原理；2) 关键方案权衡（Trade-off，为什么这么设计）；3) 原文中的真实实验数据/性能指标/评测结果（若原文未提及某指标则不要编造）；4) 面试官最常追问的3-5个深度问题及基于真实源码/论文的回答要点"
+}`;
+  const usr = `项目名称：${project.name || '未命名项目'}\n项目链接：${project.url || '无'}\n\n以下是抓回的真实论文/仓库文档与源码：\n${sourceText}`;
+  const res = await callConfiguredJsonLLM(settings, sys, usr);
+  return {
+    summary: String(res.summary || '').trim(),
+    highlights: String(res.highlights || '').trim(),
+  };
+}
+
+export async function clusterQuestionsWithAI(reviews, profile, settings) {
+  const rawQuestions = [];
+  for (const r of reviews) {
+    if (!r.analysis?.qaList?.length) continue;
+    for (const qa of r.analysis.qaList) {
+      rawQuestions.push({
+        qid: `${r.id.slice(0, 8)}:${qa.id}`,
+        reviewId: r.id,
+        company: r.company,
+        role: r.role,
+        round: r.round,
+        category: qa.category,
+        question: qa.question,
+        score: qa.score,
+        issues: qa.issues?.slice(0, 2) || [],
+      });
+    }
+  }
+  if (rawQuestions.length === 0) {
+    throw new Error('当前还没有已分析完成的面试题目，请先完成至少一场面试复盘。');
+  }
+
+  // Build compact grounded project knowledge summary so ultimate answers are 100% faithful to user's real repos/papers
+  const profileLines = [];
+  if (profile?.resumeText) {
+    profileLines.push(`【简历摘要】\n${profile.resumeText.slice(0, 4000)}`);
+  }
+  if (Array.isArray(profile?.projects) && profile.projects.length > 0) {
+    for (const p of profile.projects) {
+      profileLines.push(
+        `\n【真实项目：${p.name} (${p.url || ''})】\n简介：${p.summary || '(未提炼)'}\n重难点与真实数据：${p.highlights || p.fetchedContent?.slice(0, 3500) || ''}`
+      );
+    }
+  }
+
+  const sys = `你是资深大厂校招面试教练。用户给你提供了他在多场真实面试中被问到的全部题目列表，以及他自己的真实简历与项目/论文资料。
+请你把语义相似、考察同一知识点的题目**合并聚类**，按「被问频次从高到低」排序，并为每个高频考点生成一份**严格基于求职者真实项目与论文（绝不编造虚假数据/模块）的终极满分参考答案**。
+
+严格返回如下 JSON：
+{
+  "generatedSummary": "100字以内总结求职者跨多场面试最高频被考到的核心方向与最急需补强的共性短板",
+  "clusters": [
+    {
+      "id": "c1",
+      "canonicalQuestion": "合并后的标准高频题目表述",
+      "bucket": "bagu | project | internship | algorithm | other",
+      "frequency": 合并的题目数量整数,
+      "avgScore": 这些题目的平均得分整数,
+      "companies": ["快手", "阿里"],
+      "commonIssues": ["求职者在这类题上反复暴露的共性问题1", "共性问题2"],
+      "ultimateAnswer": "严格结合求职者真实简历/项目/论文写出的终极高分示范回答（结构清晰，可直接背诵；如是算法题请给出最优思路与复杂度）",
+      "matchedQuestions": [
+        {
+          "reviewId": "原 reviewId",
+          "company": "公司",
+          "role": "岗位",
+          "round": "轮次",
+          "question": "原题干",
+          "score": 原得分
+        }
+      ]
+    }
+  ]
+}
+
+要求：
+1. 尽量把语义相近的题合并到同一个 cluster（例如不同公司问的同一项目的同一模块、或同一八股知识点、或同一类算法题）。
+2. clusters 必须按 frequency 从高到低排序，输出 Top 30 个最有价值的高频/核心考点（优先覆盖所有被问 >=2 次的题和低分高频题）。
+3. 涉及项目细节、指标、架构时，必须严格对齐提供的真实项目与论文资料，绝不胡编！`;
+
+  const usr = `${profileLines.join('\n')}\n\n========== 【全部面试真题列表（共 ${rawQuestions.length} 题）】 ==========\n${JSON.stringify(rawQuestions)}`;
+  const parsed = await callConfiguredJsonLLM(settings, sys, usr);
+  const clusters = Array.isArray(parsed.clusters)
+    ? parsed.clusters
+        .map((c, idx) => ({
+          id: String(c.id || `c${idx + 1}`),
+          canonicalQuestion: String(c.canonicalQuestion || ''),
+          bucket: ['bagu', 'project', 'internship', 'algorithm', 'other'].includes(c.bucket)
+            ? c.bucket
+            : 'bagu',
+          frequency: Number(c.frequency) || (Array.isArray(c.matchedQuestions) ? c.matchedQuestions.length : 1),
+          avgScore: Number(c.avgScore) || 0,
+          companies: Array.isArray(c.companies) ? c.companies.map(String) : [],
+          commonIssues: Array.isArray(c.commonIssues) ? c.commonIssues.map(String) : [],
+          ultimateAnswer: String(c.ultimateAnswer || ''),
+          matchedQuestions: Array.isArray(c.matchedQuestions) ? c.matchedQuestions : [],
+        }))
+        .sort((a, b) => b.frequency - a.frequency || a.avgScore - b.avgScore)
+    : [];
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalReviews: reviews.filter((r) => r.analysis?.qaList?.length).length,
+    totalQuestions: rawQuestions.length,
+    generatedSummary: String(parsed.generatedSummary || ''),
+    clusters,
   };
 }
 

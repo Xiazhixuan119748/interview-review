@@ -9,6 +9,7 @@ export const UPLOADS_DIR = path.join(__dirname, 'uploads');
 const REVIEWS_FILE = path.join(DATA_DIR, 'reviews.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const PROFILE_FILE = path.join(DATA_DIR, 'profile.json');
+const CLUSTERS_FILE = path.join(DATA_DIR, 'question_clusters.json');
 
 // Serialize all mutations to reviews.json to prevent concurrent write/rename races
 let reviewsWriteChain = Promise.resolve();
@@ -220,4 +221,22 @@ export async function saveProfile(patch) {
   await fs.writeFile(tmp, JSON.stringify(next, null, 2), 'utf-8');
   await fs.rename(tmp, PROFILE_FILE);
   return next;
+}
+
+export async function loadQuestionClusters() {
+  await ensureDirs();
+  try {
+    const raw = await fs.readFile(CLUSTERS_FILE, 'utf-8');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveQuestionClusters(data) {
+  await ensureDirs();
+  const tmp = `${CLUSTERS_FILE}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf-8');
+  await fs.rename(tmp, CLUSTERS_FILE);
+  return data;
 }

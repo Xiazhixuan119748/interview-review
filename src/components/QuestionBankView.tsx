@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -10,13 +10,17 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Flame,
   FolderKanban,
   Layers,
   Lightbulb,
+  Loader2,
   MessageCircle,
   Search,
+  Sparkles,
 } from 'lucide-react';
-import type { InterviewReview, QAItem } from '../types';
+import type { InterviewReview, QAItem, QuestionClusterReport } from '../types';
+import { fetchQuestionClusters, generateQuestionClusters } from '../api';
 import { downloadAllInterviewsMarkdown } from '../utils/exportMarkdown';
 
 export type MainCategory = 'all' | 'bagu' | 'project' | 'internship' | 'algorithm' | 'other';
@@ -103,10 +107,92 @@ interface QuestionBankViewProps {
 }
 
 export default function QuestionBankView({ reviews, onOpenReview }: QuestionBankViewProps) {
+  const [viewMode, setViewMode] = useState<'clusters' | 'all'>('clusters');
   const [activeCat, setActiveCat] = useState<MainCategory>('all');
   const [weakOnly, setWeakOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [clusterReport, setClusterReport] = useState<QuestionClusterReport | null>(null);
+  const [clustering, setClustering] = useState(false);
+  const [clusterError, setClusterError] = useState('');
+
+  useEffect(() => {
+    fetchQuestionClusters()
+      .then((res) => {
+        if (res) setClusterReport(res);
+      })
+      .catch(() => {});
+  }, []);
+
+  async function handleRunClustering() {
+    setClustering(true);
+    setClusterError('');
+    try {
+      const report = await generateQuestionClusters();
+      setClusterReport(report);
+      setViewMode('clusters');
+    } catch (err) {
+      setClusterError(err instanceof Error ? err.message : 'AI 合并高频考题失败');
+    } finally {
+      setClustering(false);
+    }
+  }
+
+  const filteredClusters = useMemo(() => {
+    if (!clusterReport) return [];
+    const q = search.trim().toLowerCase();
+    return clusterReport.clusters.filter((c) => {
+      if (activeCat !== 'all' && c.bucket !== activeCat) return false;
+      if (weakOnly && c.avgScore >= 75) return false;
+      if (!q) return true;
+      return (
+        c.canonicalQuestion.toLowerCase().includes(q) ||
+        c.ultimateAnswer.toLowerCase().includes(q) ||
+        c.companies.some((comp) => comp.toLowerCase().includes(q)) ||
+        c.matchedQuestions.some((mq) => mq.question.toLowerCase().includes(q))
+      );
+    });
+  }, [clusterReport, activeCat, weakOnly, search]);
+
+  function handleExportClustersMd() {
+    if (!clusterReport || filteredClusters.length === 0) return;
+    const lines = [
+      '# 高频面试考题排行与终极参考答案（基于真实项目与论文）',
+      '',
+      `- **统计范围**：${clusterReport.totalReviews} 场面试，共 ${clusterReport.totalQuestions} 道真题`,
+      `- **生成时间**：${clusterReport.generatedAt.slice(0, 10)}`,
+      '',
+      `> **全局复盘洞察**：${clusterReport.generatedSummary}`,
+      '',
+    ];
+    filteredClusters.forEach((c, idx) => {
+      lines.push(
+        `## TOP ${idx + 1}. [${CATEGORY_META[c.bucket].short}] ${c.canonicalQuestion}（被问 ${c.frequency} 次｜均分 ${c.avgScore}）`
+      );
+      lines.push(`- **考察公司**：${c.companies.join('、')}`);
+      if (c.commonIssues.length > 0) {
+        lines.push(`- **历次共性失分点**：${c.commonIssues.join('；')}`);
+      }
+      lines.push('');
+      lines.push('**终极满分参考答案（对齐真实项目/论文）**：');
+      lines.push(`> ${c.ultimateAnswer.replace(/\n/g, '\n> ')}`);
+      lines.push('');
+      if (c.matchedQuestions.length > 0) {
+        lines.push('**合并的历次原题**：');
+        c.matchedQuestions.forEach((mq) => {
+          lines.push(`- ${mq.company}·${mq.role}·${mq.round}（得分 ${mq.score}）：${mq.question}`);
+        });
+        lines.push('');
+      }
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `高频面试必背题单-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   const allItems = useMemo<CategorizedQA[]>(() => {
     const list: CategorizedQA[] = [];
@@ -288,6 +374,73 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
         })}
       </div>
 
+      {/* View Mode Switcher + AI Clustering Trigger */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4">
+        <div className="inline-flex rounded-xl bg-white p-1 shadow-2xs ring-1 ring-slate-200">
+          <button
+            type="button"
+            onClick={() => setViewMode('clusters')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+              viewMode === 'clusters'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            高频合并排行 {clusterReport ? `(${clusterReport.clusters.length})` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('all')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+              viewMode === 'all'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            全部单题明细 ({allItems.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {clusterReport && viewMode === 'clusters' && (
+            <button
+              type="button"
+              onClick={handleExportClustersMd}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出高频必背题单 .md
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={clustering || allItems.length === 0}
+            onClick={handleRunClustering}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60"
+          >
+            {clustering ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                AI 正在合并相似题并结合真实项目写终极答案...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3.5 w-3.5" />
+                {clusterReport ? '重新 AI 合并高频题' : '一键 AI 合并相似题 & 排行'}
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {clusterError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
+          {clusterError}
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -340,8 +493,174 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
         </div>
       </div>
 
-      {/* Question List */}
-      {filtered.length === 0 ? (
+      {/* Question List or High-Frequency Merged Ranking */}
+      {viewMode === 'clusters' ? (
+        !clusterReport ? (
+          <div className="rounded-2xl border border-dashed border-indigo-200 bg-white p-10 text-center">
+            <Flame className="mx-auto h-10 w-10 text-indigo-500" />
+            <h3 className="mt-3 text-base font-bold text-slate-900">
+              一键合并相似题，生成你的「高频必背考题排行」
+            </h3>
+            <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500">
+              AI 会扫描你全部 {reviews.filter((r) => r.analysis).length} 场面试的 {allItems.length} 道真题，自动把不同公司问的相似问题合并排序，并严格结合你的<strong>真实简历、论文和 GitHub 项目源码</strong>写出终极满分参考答案！
+            </p>
+            <button
+              type="button"
+              disabled={clustering || allItems.length === 0}
+              onClick={handleRunClustering}
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {clustering ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  正在合并与生成中（约 30~60 秒）...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4" />
+                  立即生成高频考题排行
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {clusterReport.generatedSummary && (
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-sm font-medium text-indigo-950">
+                <span className="mr-1.5 rounded bg-indigo-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
+                  全局洞察
+                </span>
+                {clusterReport.generatedSummary}
+              </div>
+            )}
+
+            {filteredClusters.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-sm text-slate-400">
+                当前筛选条件下暂无高频题簇。
+              </div>
+            ) : (
+              filteredClusters.map((c, idx) => {
+                const meta = CATEGORY_META[c.bucket];
+                const copyId = `cluster-${c.id}`;
+                return (
+                  <div
+                    key={c.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-2 py-0.5 text-xs font-bold text-white">
+                            <Flame className="h-3 w-3" />
+                            TOP {idx + 1} · 被问 {c.frequency} 次
+                          </span>
+                          <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${meta.badge}`}>
+                            {meta.short}
+                          </span>
+                          {c.companies.map((comp) => (
+                            <span
+                              key={comp}
+                              className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
+                            >
+                              {comp}
+                            </span>
+                          ))}
+                        </div>
+                        <h3 className="text-base font-bold text-slate-900">{c.canonicalQuestion}</h3>
+                      </div>
+
+                      <span
+                        className={`shrink-0 rounded-xl border px-3 py-1 text-xs font-bold ${
+                          c.avgScore >= 85
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : c.avgScore >= 70
+                              ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                              : 'border-rose-200 bg-rose-50 text-rose-700'
+                        }`}
+                      >
+                        历次均分 {c.avgScore}
+                      </span>
+                    </div>
+
+                    {c.commonIssues.length > 0 && (
+                      <div className="mt-3 rounded-xl border border-rose-100 bg-rose-50/50 p-3">
+                        <div className="mb-1 flex items-center gap-1 text-xs font-bold text-rose-700">
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          历次反复暴露的共性失分点
+                        </div>
+                        <ul className="space-y-1 text-xs leading-relaxed text-rose-900">
+                          {c.commonIssues.map((issue, i) => (
+                            <li key={i}>• {issue}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {c.ultimateAnswer && (
+                      <div className="mt-3 rounded-xl border border-emerald-200/80 bg-emerald-50/50 p-4">
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            终极满分参考答案（严格对齐你的真实项目/论文）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(c.ultimateAnswer, copyId)}
+                            className="inline-flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"
+                          >
+                            {copiedKey === copyId ? (
+                              <>
+                                <Check className="h-3 w-3" />
+                                已复制
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                复制答案
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <p className="whitespace-pre-line text-xs leading-relaxed text-emerald-950">
+                          {c.ultimateAnswer}
+                        </p>
+                      </div>
+                    )}
+
+                    {c.matchedQuestions.length > 0 && (
+                      <details className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/60 p-3">
+                        <summary className="cursor-pointer text-xs font-semibold text-slate-700">
+                          查看合并的 {c.matchedQuestions.length} 道历次原题（可跳转回看录屏）
+                        </summary>
+                        <ul className="mt-2 space-y-1.5 text-xs text-slate-600">
+                          {c.matchedQuestions.map((mq, i) => (
+                            <li key={i} className="flex flex-wrap items-center justify-between gap-2">
+                              <span>
+                                <strong>{mq.company}</strong>·{mq.role}·{mq.round}（{mq.score}分）：
+                                {mq.question}
+                              </span>
+                              {mq.reviewId && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenReview(mq.reviewId)}
+                                  className="inline-flex shrink-0 items-center gap-0.5 text-indigo-600 hover:underline"
+                                >
+                                  原场
+                                  <ExternalLink className="h-3 w-3" />
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )
+      ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center text-sm text-slate-400">
           当前筛选条件下暂无题目。
         </div>

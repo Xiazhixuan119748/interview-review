@@ -13,7 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { CandidateProfile, ProjectItem } from '../types';
-import { fetchProjectLink, saveProfile, uploadResumeFile } from '../api';
+import { fetchProjectLink, saveProfile, summarizeProjectWithAI, uploadResumeFile } from '../api';
 
 const IGNORED_DIRS = new Set([
   'node_modules',
@@ -139,6 +139,8 @@ export default function ProfileView({ profile, onUpdated }: ProfileViewProps) {
   const [uploadingResume, setUploadingResume] = useState(false);
   const [fetchingId, setFetchingId] = useState<string | null>(null);
   const [importingId, setImportingId] = useState<string | null>(null);
+  const [summarizingId, setSummarizingId] = useState<string | null>(null);
+  const [summarizingAll, setSummarizingAll] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -217,6 +219,58 @@ export default function ProfileView({ profile, onUpdated }: ProfileViewProps) {
 
   function removeProject(id: string) {
     setProjects((prev) => prev.filter((p) => p.id !== id));
+  }
+
+  async function handleSummarizeOne(proj: ProjectItem) {
+    setSummarizingId(proj.id);
+    setError('');
+    setMessage('');
+    try {
+      const res = await summarizeProjectWithAI(proj);
+      const nextProjects = projects.map((p) =>
+        p.id === proj.id ? { ...p, summary: res.summary, highlights: res.highlights } : p
+      );
+      setProjects(nextProjects);
+      const saved = await saveProfile({ resumeFileName, resumeText, projects: nextProjects });
+      onUpdated(saved);
+      setMessage(`已用 AI 从真实论文/源码提炼出「${proj.name}」的架构与重难点事实卡并自动保存！`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'AI 提炼项目失败');
+    } finally {
+      setSummarizingId(null);
+    }
+  }
+
+  async function handleSummarizeAll() {
+    const targets = projects.filter((p) => p.fetchedContent.trim());
+    if (targets.length === 0) {
+      setError('请先给项目抓取链接内容或上传项目文件夹。');
+      return;
+    }
+    setSummarizingAll(true);
+    setError('');
+    setMessage('');
+    let current = [...projects];
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const proj = targets[i];
+        setSummarizingId(proj.id);
+        setMessage(`正在用 AI 提炼第 ${i + 1}/${targets.length} 个项目：${proj.name}...`);
+        const res = await summarizeProjectWithAI(proj);
+        current = current.map((p) =>
+          p.id === proj.id ? { ...p, summary: res.summary, highlights: res.highlights } : p
+        );
+        setProjects(current);
+      }
+      const saved = await saveProfile({ resumeFileName, resumeText, projects: current });
+      onUpdated(saved);
+      setMessage(`全部 ${targets.length} 个项目的真实架构与重难点事实卡已提炼并保存！之后复盘与高频题答案都会严格基于这些真实内容生成。`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '批量提炼失败');
+    } finally {
+      setSummarizingId(null);
+      setSummarizingAll(false);
+    }
   }
 
   async function handleFetchLink(proj: ProjectItem) {
@@ -346,14 +400,31 @@ export default function ProfileView({ profile, onUpdated }: ProfileViewProps) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={addProject}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            添加项目
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {projects.some((p) => p.fetchedContent.trim()) && (
+              <button
+                type="button"
+                disabled={summarizingAll || Boolean(summarizingId)}
+                onClick={handleSummarizeAll}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {summarizingAll ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                一键 AI 提炼全部项目事实卡
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={addProject}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              添加项目
+            </button>
+          </div>
         </div>
 
         {projects.length === 0 ? (
@@ -395,6 +466,22 @@ export default function ProfileView({ profile, onUpdated }: ProfileViewProps) {
                         if (e.target.files) handleImportLocalFiles(proj, e.target.files);
                       }}
                     />
+                    {proj.fetchedContent.trim() && (
+                      <button
+                        type="button"
+                        disabled={summarizingId === proj.id || summarizingAll}
+                        onClick={() => handleSummarizeOne(proj)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                        title="让 AI 从抓回的论文/源码中提炼精准的架构、重难点和真实指标，避免百万字源码撑爆上下文"
+                      >
+                        {summarizingId === proj.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        AI 提炼事实卡
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={importingId === proj.id}
