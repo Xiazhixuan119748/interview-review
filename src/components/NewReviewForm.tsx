@@ -572,6 +572,25 @@ export default function NewReviewForm({
                           className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
                         />
                       </div>
+
+                      <div className="mt-2 flex flex-wrap items-center gap-1">
+                        <span className="text-[10px] text-slate-400">快捷岗位：</span>
+                        {QUICK_ROLES.map((qr) => (
+                          <button
+                            key={qr}
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => updateBatchItem(item.id, { role: qr })}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition disabled:opacity-50 ${
+                              item.role === qr
+                                ? 'bg-indigo-600 text-white'
+                                : 'bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'
+                            }`}
+                          >
+                            {qr}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>
