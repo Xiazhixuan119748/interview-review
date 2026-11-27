@@ -3,6 +3,7 @@ import type {
   CandidateProfile,
   InterviewReview,
   ProjectItem,
+  ProjectUpgradeReport,
   QuestionClusterReport,
 } from './types';
 
@@ -155,6 +156,18 @@ export async function generateQuestionClusters(): Promise<QuestionClusterReport>
     method: 'POST',
   });
   return handleResponse<QuestionClusterReport>(res);
+}
+
+export async function fetchProjectUpgrades(): Promise<ProjectUpgradeReport | null> {
+  const res = await fetch('/api/question-bank/project-upgrades');
+  return handleResponse<ProjectUpgradeReport | null>(res);
+}
+
+export async function generateProjectUpgrades(): Promise<ProjectUpgradeReport> {
+  const res = await fetch('/api/question-bank/project-upgrades', {
+    method: 'POST',
+  });
+  return handleResponse<ProjectUpgradeReport>(res);
 }
 
 export async function importBackup(

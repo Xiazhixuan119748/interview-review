@@ -16,11 +16,22 @@ import {
   Lightbulb,
   Loader2,
   MessageCircle,
+  Rocket,
   Search,
   Sparkles,
 } from 'lucide-react';
-import type { InterviewReview, QAItem, QuestionClusterReport } from '../types';
-import { fetchQuestionClusters, generateQuestionClusters } from '../api';
+import type {
+  InterviewReview,
+  ProjectUpgradeReport,
+  QAItem,
+  QuestionClusterReport,
+} from '../types';
+import {
+  fetchProjectUpgrades,
+  fetchQuestionClusters,
+  generateProjectUpgrades,
+  generateQuestionClusters,
+} from '../api';
 import { downloadAllInterviewsMarkdown } from '../utils/exportMarkdown';
 
 export type MainCategory = 'all' | 'bagu' | 'project' | 'internship' | 'algorithm' | 'other';
@@ -107,7 +118,7 @@ interface QuestionBankViewProps {
 }
 
 export default function QuestionBankView({ reviews, onOpenReview }: QuestionBankViewProps) {
-  const [viewMode, setViewMode] = useState<'clusters' | 'all'>('clusters');
+  const [viewMode, setViewMode] = useState<'clusters' | 'upgrades' | 'all'>('clusters');
   const [activeCat, setActiveCat] = useState<MainCategory>('all');
   const [weakOnly, setWeakOnly] = useState(false);
   const [search, setSearch] = useState('');
@@ -115,6 +126,9 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
   const [clusterReport, setClusterReport] = useState<QuestionClusterReport | null>(null);
   const [clustering, setClustering] = useState(false);
   const [clusterError, setClusterError] = useState('');
+  const [upgradeReport, setUpgradeReport] = useState<ProjectUpgradeReport | null>(null);
+  const [analyzingUpgrades, setAnalyzingUpgrades] = useState(false);
+  const [upgradeError, setUpgradeError] = useState('');
 
   useEffect(() => {
     fetchQuestionClusters()
@@ -122,7 +136,63 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
         if (res) setClusterReport(res);
       })
       .catch(() => {});
+    fetchProjectUpgrades()
+      .then((res) => {
+        if (res) setUpgradeReport(res);
+      })
+      .catch(() => {});
   }, []);
+
+  async function handleRunUpgrades() {
+    setAnalyzingUpgrades(true);
+    setUpgradeError('');
+    try {
+      const report = await generateProjectUpgrades();
+      setUpgradeReport(report);
+      setViewMode('upgrades');
+    } catch (err) {
+      setUpgradeError(err instanceof Error ? err.message : 'AI 提炼项目升级建议失败');
+    } finally {
+      setAnalyzingUpgrades(false);
+    }
+  }
+
+  function handleExportUpgradesMd() {
+    if (!upgradeReport) return;
+    const lines = [
+      '# 面试官反馈驱动：个人项目迭代升级路线图',
+      '',
+      `- **统计范围**：${upgradeReport.totalReviews} 场面试，共 ${upgradeReport.totalProjectQAs} 条项目/实习深挖记录`,
+      `- **生成日期**：${upgradeReport.generatedAt.slice(0, 10)}`,
+      '',
+      `> **全局升级建议**：${upgradeReport.overallAdvice}`,
+      '',
+    ];
+    for (const g of upgradeReport.projectGroups) {
+      lines.push(`## 项目：${g.projectName}（涉及公司：${g.mentionedBy.join('、') || '多场面试'}）`);
+      lines.push('');
+      g.suggestions.forEach((s, i) => {
+        const tag = s.priority === 'high' ? '🔴 高优' : s.priority === 'medium' ? '🟡 中优' : '🟢 低优';
+        lines.push(`### ${i + 1}. 【${tag}】${s.title}`);
+        lines.push(`- **来源场次**：${s.sources.join('、')}`);
+        lines.push(`- **面试官质疑/建议**：${s.interviewerConcern}`);
+        lines.push(`- **当前项目差距**：${s.currentGap}`);
+        lines.push('- **具体改造步骤**：');
+        s.upgradeSteps.forEach((st) => lines.push(`  - ${st}`));
+        if (s.resumeUpgradeLine) {
+          lines.push(`- **改完可写进简历的成果话术**：\n> ${s.resumeUpgradeLine}`);
+        }
+        lines.push('');
+      });
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `项目迭代升级路线图-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   async function handleRunClustering() {
     setClustering(true);
@@ -391,6 +461,18 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
           </button>
           <button
             type="button"
+            onClick={() => setViewMode('upgrades')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+              viewMode === 'upgrades'
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Rocket className="h-3.5 w-3.5" />
+            项目升级建议 {upgradeReport ? `(${upgradeReport.projectGroups.reduce((s, g) => s + g.suggestions.length, 0)})` : ''}
+          </button>
+          <button
+            type="button"
             onClick={() => setViewMode('all')}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
               viewMode === 'all'
@@ -404,40 +486,75 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {clusterReport && viewMode === 'clusters' && (
-            <button
-              type="button"
-              onClick={handleExportClustersMd}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              导出高频必背题单 .md
-            </button>
+          {viewMode === 'upgrades' ? (
+            <>
+              {upgradeReport && (
+                <button
+                  type="button"
+                  onClick={handleExportUpgradesMd}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  导出升级路线图 .md
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={analyzingUpgrades || allItems.length === 0}
+                onClick={handleRunUpgrades}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+              >
+                {analyzingUpgrades ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    AI 正在汇总面试官的项目提升建议...
+                  </>
+                ) : (
+                  <>
+                    <Rocket className="h-3.5 w-3.5" />
+                    {upgradeReport ? '重新提炼项目升级建议' : '一键提炼面试官项目建议'}
+                  </>
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              {clusterReport && viewMode === 'clusters' && (
+                <button
+                  type="button"
+                  onClick={handleExportClustersMd}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  导出高频必背题单 .md
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={clustering || allItems.length === 0}
+                onClick={handleRunClustering}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {clustering ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    AI 正在合并相似题并结合真实项目写终极答案...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {clusterReport ? '重新 AI 合并高频题' : '一键 AI 合并相似题 & 排行'}
+                  </>
+                )}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            disabled={clustering || allItems.length === 0}
-            onClick={handleRunClustering}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60"
-          >
-            {clustering ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                AI 正在合并相似题并结合真实项目写终极答案...
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" />
-                {clusterReport ? '重新 AI 合并高频题' : '一键 AI 合并相似题 & 排行'}
-              </>
-            )}
-          </button>
         </div>
       </div>
 
-      {clusterError && (
+      {(clusterError || upgradeError) && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">
-          {clusterError}
+          {clusterError || upgradeError}
         </div>
       )}
 
@@ -493,8 +610,148 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
         </div>
       </div>
 
-      {/* Question List or High-Frequency Merged Ranking */}
-      {viewMode === 'clusters' ? (
+      {/* Question List, Project Upgrades, or High-Frequency Merged Ranking */}
+      {viewMode === 'upgrades' ? (
+        !upgradeReport ? (
+          <div className="rounded-2xl border border-dashed border-emerald-200 bg-white p-10 text-center">
+            <Rocket className="mx-auto h-10 w-10 text-emerald-500" />
+            <h3 className="mt-3 text-base font-bold text-slate-900">
+              从所有面试官的追问与质疑中，提炼你的「项目迭代升级路线图」
+            </h3>
+            <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-slate-500">
+              AI 会扫描全部 {reviews.filter((r) => r.analysis).length} 场面试中各位面试官对你项目的质疑、边界追问和优化建议，对照你真实的项目架构，按项目分组输出**可直接动手改造的工程步骤**与**改完后的简历升级话术**！
+            </p>
+            <button
+              type="button"
+              disabled={analyzingUpgrades || allItems.length === 0}
+              onClick={handleRunUpgrades}
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+            >
+              {analyzingUpgrades ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  正在深度提炼中（约 30~60 秒）...
+                </>
+              ) : (
+                <>
+                  <Rocket className="h-4 w-4" />
+                  立即生成项目升级建议
+                </>
+              )}
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {upgradeReport.overallAdvice && (
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 text-sm font-medium text-emerald-950">
+                <span className="mr-1.5 rounded bg-emerald-600 px-1.5 py-0.5 text-[11px] font-bold text-white">
+                  全局改造重点
+                </span>
+                {upgradeReport.overallAdvice}
+              </div>
+            )}
+
+            {upgradeReport.projectGroups.map((group, gIdx) => (
+              <div
+                key={`${group.projectName}-${gIdx}`}
+                className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-2">
+                    <FolderKanban className="h-5 w-5 text-emerald-600" />
+                    <h3 className="text-base font-bold text-slate-900">{group.projectName}</h3>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {group.mentionedBy.map((c) => (
+                      <span
+                        key={c}
+                        className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600"
+                      >
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {group.suggestions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                              s.priority === 'high'
+                                ? 'bg-rose-100 text-rose-700'
+                                : s.priority === 'medium'
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : 'bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {s.priority === 'high'
+                              ? '高优改造'
+                              : s.priority === 'medium'
+                                ? '中优改造'
+                                : '低优改造'}
+                          </span>
+                          <h4 className="text-sm font-bold text-slate-900">{s.title}</h4>
+                        </div>
+                        <span className="text-[11px] text-slate-500">
+                          来源：{s.sources.join('、')}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                        <div className="rounded-lg border border-amber-100 bg-amber-50/60 p-3 text-xs text-amber-950">
+                          <div className="mb-1 font-bold text-amber-800">面试官质疑 / 建议</div>
+                          {s.interviewerConcern}
+                        </div>
+                        <div className="rounded-lg border border-rose-100 bg-rose-50/60 p-3 text-xs text-rose-950">
+                          <div className="mb-1 font-bold text-rose-800">当前实现差距</div>
+                          {s.currentGap}
+                        </div>
+                      </div>
+
+                      {s.upgradeSteps.length > 0 && (
+                        <div className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3 text-xs text-indigo-950">
+                          <div className="mb-1 font-bold text-indigo-800">具体工程改造步骤</div>
+                          <ul className="space-y-1">
+                            {s.upgradeSteps.map((step, i) => (
+                              <li key={i}>
+                                {i + 1}. {step}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {s.resumeUpgradeLine && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 p-3 text-xs text-emerald-950">
+                          <div className="mb-1 flex items-center justify-between">
+                            <span className="font-bold text-emerald-800">
+                              改完后可直接写进简历的成果话术
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(s.resumeUpgradeLine, `upg-${s.id}`)}
+                              className="inline-flex items-center gap-1 rounded bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200"
+                            >
+                              {copiedKey === `upg-${s.id}` ? '已复制' : '复制'}
+                            </button>
+                          </div>
+                          {s.resumeUpgradeLine}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : viewMode === 'clusters' ? (
         !clusterReport ? (
           <div className="rounded-2xl border border-dashed border-indigo-200 bg-white p-10 text-center">
             <Flame className="mx-auto h-10 w-10 text-indigo-500" />

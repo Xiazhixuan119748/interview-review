@@ -1478,6 +1478,107 @@ export async function clusterQuestionsWithAI(reviews, profile, settings) {
   };
 }
 
+export async function analyzeProjectUpgradesWithAI(reviews, profile, settings) {
+  const projectQAs = [];
+  for (const r of reviews) {
+    if (!r.analysis?.qaList?.length) continue;
+    for (const qa of r.analysis.qaList) {
+      if (/项目|实习|架构|系统/.test(`${qa.category} ${qa.question}`)) {
+        projectQAs.push({
+          reviewId: r.id,
+          company: r.company,
+          role: r.role,
+          round: r.round,
+          question: qa.question,
+          score: qa.score,
+          issues: qa.issues || [],
+          improvements: qa.improvements || [],
+        });
+      }
+    }
+  }
+
+  if (projectQAs.length === 0) {
+    throw new Error('当前还没有包含项目/实习深挖的面试记录，请先完成至少一场面试复盘。');
+  }
+
+  const profileLines = [];
+  if (Array.isArray(profile?.projects) && profile.projects.length > 0) {
+    for (const p of profile.projects) {
+      profileLines.push(
+        `【项目：${p.name} (${p.url || ''})】\n简介：${p.summary || ''}\n重难点与现状：${p.highlights || p.fetchedContent?.slice(0, 3000) || ''}`
+      );
+    }
+  } else if (profile?.resumeText) {
+    profileLines.push(`【简历】\n${profile.resumeText.slice(0, 4000)}`);
+  }
+
+  const sys = `你是资深互联网大厂技术架构师与校招导师。
+用户在多场真实大厂面试中，被各位面试官针对他的个人项目提出了很多质疑、边界追问和工程提升建议。
+请你结合用户的【真实项目现状】和【所有面试官的项目追问与扣分点】，按项目分组提炼出一份**可落地的项目迭代升级路线图**！
+
+严格返回如下 JSON：
+{
+  "overallAdvice": "120字以内总结：纵观所有面试官反馈，你的项目目前最共性、最值得优先投入时间改造的工程短板是什么",
+  "projectGroups": [
+    {
+      "projectName": "项目名称（与知识库中的项目名对齐，如 Cordon 语义事务 / SkillSmith / diet-agent / petal / 秒杀系统）",
+      "mentionedBy": ["快手", "阿里"],
+      "suggestions": [
+        {
+          "id": "u1",
+          "priority": "high | medium | low",
+          "title": "具体的项目改造/升级方向标题",
+          "sources": ["快手一面", "阿里一面"],
+          "interviewerConcern": "面试官当时提出了什么质疑、边界场景或优化建议",
+          "currentGap": "对照当前项目真实实现，现状卡在哪里/缺什么",
+          "upgradeSteps": [
+            "具体可落地的改造步骤1（明确改哪个模块、用什么技术方案）",
+            "具体可落地的改造步骤2（怎么构造对比实验/压测指标验证效果）"
+          ],
+          "resumeUpgradeLine": "完成这项改造后，可以直接写进简历或下次面试脱稿讲的 1 句话硬核成果模板（用 [实测数据] 占位，不编造假数据）"
+        }
+      ]
+    }
+  ]
+}
+
+要求：
+1. 只提炼**真正能帮项目加分、解决面试官高频质疑**的工程升级点，不要泛泛而谈。
+2. 优先把多家公司都质疑到的痛点标为 high 优先级，排在最前面。
+3. 严格基于用户提供的真实项目架构给改造方案，具备可直接动手写代码的可执行性。`;
+
+  const usr = `${profileLines.join('\n\n')}\n\n========== 【历次面试官针对项目的追问、质疑与失分记录（共 ${projectQAs.length} 条）】 ==========\n${JSON.stringify(projectQAs)}`;
+  const parsed = await callConfiguredJsonLLM(settings, sys, usr);
+
+  const projectGroups = Array.isArray(parsed.projectGroups)
+    ? parsed.projectGroups.map((g) => ({
+        projectName: String(g.projectName || '未分类项目'),
+        mentionedBy: Array.isArray(g.mentionedBy) ? g.mentionedBy.map(String) : [],
+        suggestions: Array.isArray(g.suggestions)
+          ? g.suggestions.map((s, idx) => ({
+              id: String(s.id || `u-${idx + 1}`),
+              priority: ['high', 'medium', 'low'].includes(s.priority) ? s.priority : 'medium',
+              title: String(s.title || ''),
+              sources: Array.isArray(s.sources) ? s.sources.map(String) : [],
+              interviewerConcern: String(s.interviewerConcern || ''),
+              currentGap: String(s.currentGap || ''),
+              upgradeSteps: Array.isArray(s.upgradeSteps) ? s.upgradeSteps.map(String) : [],
+              resumeUpgradeLine: String(s.resumeUpgradeLine || ''),
+            }))
+          : [],
+      }))
+    : [];
+
+  return {
+    generatedAt: new Date().toISOString(),
+    totalReviews: reviews.filter((r) => r.analysis?.qaList?.length).length,
+    totalProjectQAs: projectQAs.length,
+    overallAdvice: String(parsed.overallAdvice || ''),
+    projectGroups,
+  };
+}
+
 export async function analyzeInterview(
   review,
   settings,

@@ -27,12 +27,15 @@ import {
   saveProfile,
   loadQuestionClusters,
   saveQuestionClusters,
+  loadProjectUpgrades,
+  saveProjectUpgrades,
 } from './storage.mjs';
 import {
   analyzeInterview,
   generateMarkdownReport,
   summarizeProjectWithAI,
   clusterQuestionsWithAI,
+  analyzeProjectUpgradesWithAI,
 } from './analyzer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -549,6 +552,26 @@ app.post('/api/question-bank/clusters', async (_req, res) => {
     res.json(result);
   } catch (err) {
     res.status(500).json({ error: err.message || 'AI 合并高频考题失败' });
+  }
+});
+
+app.get('/api/question-bank/project-upgrades', async (_req, res) => {
+  const saved = await loadProjectUpgrades();
+  res.json(saved);
+});
+
+app.post('/api/question-bank/project-upgrades', async (_req, res) => {
+  try {
+    const [reviews, profile, settings] = await Promise.all([
+      loadReviews(),
+      loadProfile(),
+      loadSettings(),
+    ]);
+    const result = await analyzeProjectUpgradesWithAI(reviews, profile, settings);
+    await saveProjectUpgrades(result);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'AI 分析项目升级建议失败' });
   }
 });
 

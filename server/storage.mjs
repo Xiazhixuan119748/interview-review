@@ -10,6 +10,7 @@ const REVIEWS_FILE = path.join(DATA_DIR, 'reviews.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const PROFILE_FILE = path.join(DATA_DIR, 'profile.json');
 const CLUSTERS_FILE = path.join(DATA_DIR, 'question_clusters.json');
+const UPGRADES_FILE = path.join(DATA_DIR, 'project_upgrades.json');
 
 // Serialize all mutations to reviews.json to prevent concurrent write/rename races
 let reviewsWriteChain = Promise.resolve();
@@ -238,5 +239,23 @@ export async function saveQuestionClusters(data) {
   const tmp = `${CLUSTERS_FILE}.${crypto.randomUUID()}.tmp`;
   await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf-8');
   await fs.rename(tmp, CLUSTERS_FILE);
+  return data;
+}
+
+export async function loadProjectUpgrades() {
+  await ensureDirs();
+  try {
+    const raw = await fs.readFile(UPGRADES_FILE, 'utf-8');
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveProjectUpgrades(data) {
+  await ensureDirs();
+  const tmp = `${UPGRADES_FILE}.${crypto.randomUUID()}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf-8');
+  await fs.rename(tmp, UPGRADES_FILE);
   return data;
 }

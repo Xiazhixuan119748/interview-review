@@ -119,3 +119,28 @@ export interface QuestionClusterReport {
   generatedSummary: string;
   clusters: QuestionCluster[];
 }
+
+export interface ProjectUpgradeSuggestion {
+  id: string;
+  priority: 'high' | 'medium' | 'low';
+  title: string;
+  sources: string[];
+  interviewerConcern: string;
+  currentGap: string;
+  upgradeSteps: string[];
+  resumeUpgradeLine: string;
+}
+
+export interface ProjectUpgradeGroup {
+  projectName: string;
+  mentionedBy: string[];
+  suggestions: ProjectUpgradeSuggestion[];
+}
+
+export interface ProjectUpgradeReport {
+  generatedAt: string;
+  totalReviews: number;
+  totalProjectQAs: number;
+  overallAdvice: string;
+  projectGroups: ProjectUpgradeGroup[];
+}
