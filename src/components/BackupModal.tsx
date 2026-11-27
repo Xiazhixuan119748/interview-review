@@ -3,20 +3,24 @@ import {
   CheckCircle2,
   DatabaseBackup,
   Download,
+  FileText,
   Film,
   Loader2,
   Upload,
   X,
 } from 'lucide-react';
 import { importBackup, importFullBackupArchive } from '../api';
+import type { InterviewReview } from '../types';
+import { downloadAllInterviewsMarkdown } from '../utils/exportMarkdown';
 
 interface BackupModalProps {
   open: boolean;
+  reviews: InterviewReview[];
   onClose: () => void;
   onImported: () => void;
 }
 
-export default function BackupModal({ open, onClose, onImported }: BackupModalProps) {
+export default function BackupModal({ open, reviews, onClose, onImported }: BackupModalProps) {
   const [includeSettings, setIncludeSettings] = useState(false);
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
   const [importing, setImporting] = useState(false);
@@ -25,6 +29,17 @@ export default function BackupModal({ open, onClose, onImported }: BackupModalPr
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!open) return null;
+
+  function handleExportAllMd() {
+    setError('');
+    setMessage('');
+    const count = downloadAllInterviewsMarkdown(reviews);
+    if (count === 0) {
+      setError('当前还没有已完成分析的面经记录可导出。');
+      return;
+    }
+    setMessage(`已一键导出全部 ${count} 场面试的完整面经总集 (.md)，可直接导入 Notion / Obsidian / 飞书阅读！`);
+  }
 
   function handleExportJson() {
     setError('');
@@ -112,6 +127,14 @@ export default function BackupModal({ open, onClose, onImported }: BackupModalPr
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
+                onClick={handleExportAllMd}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+              >
+                <FileText className="h-4 w-4" />
+                一键导出全部面经 (.md)
+              </button>
+              <button
+                type="button"
                 onClick={handleExportFull}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
               >
@@ -124,7 +147,7 @@ export default function BackupModal({ open, onClose, onImported }: BackupModalPr
                 className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-4 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
               >
                 <Download className="h-4 w-4" />
-                仅导出文字数据 (.json)
+                仅导出文字备份 (.json)
               </button>
             </div>
           </div>

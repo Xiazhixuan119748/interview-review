@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileText,
   FolderKanban,
   Layers,
   Lightbulb,
@@ -16,6 +17,7 @@ import {
   Search,
 } from 'lucide-react';
 import type { InterviewReview, QAItem } from '../types';
+import { downloadAllInterviewsMarkdown } from '../utils/exportMarkdown';
 
 export type MainCategory = 'all' | 'bagu' | 'project' | 'internship' | 'algorithm' | 'other';
 
@@ -227,15 +229,26 @@ export default function QuestionBankView({ reviews, onOpenReview }: QuestionBank
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleExportMd}
-          disabled={filtered.length === 0}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white backdrop-blur-xs hover:bg-white/25 disabled:opacity-50"
-        >
-          <Download className="h-3.5 w-3.5" />
-          导出分类总结 .md
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadAllInterviewsMarkdown(reviews)}
+            disabled={reviews.filter((r) => r.analysis).length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-indigo-700 shadow-xs hover:bg-indigo-50 disabled:opacity-50"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            一键导出全部面经 .md
+          </button>
+          <button
+            type="button"
+            onClick={handleExportMd}
+            disabled={filtered.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white backdrop-blur-xs hover:bg-white/25 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            导出分类题库 .md
+          </button>
+        </div>
       </div>
 
       {/* 4 Core Category Summary Cards */}

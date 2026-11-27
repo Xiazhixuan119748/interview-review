@@ -326,6 +326,7 @@ export default function App() {
 
       <BackupModal
         open={backupOpen}
+        reviews={reviews}
         onClose={() => setBackupOpen(false)}
         onImported={() => {
           loadAll();
