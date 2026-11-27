@@ -1,0 +1,451 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Briefcase,
+  Check,
+  CheckCircle2,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  FolderKanban,
+  Layers,
+  Lightbulb,
+  MessageCircle,
+  Search,
+} from 'lucide-react';
+import type { InterviewReview, QAItem } from '../types';
+
+export type MainCategory = 'all' | 'bagu' | 'project' | 'internship' | 'algorithm' | 'other';
+
+export interface CategorizedQA {
+  qa: QAItem;
+  reviewId: string;
+  company: string;
+  role: string;
+  round: string;
+  interviewDate: string;
+  bucket: Exclude<MainCategory, 'all'>;
+}
+
+export function classifyQA(qa: QAItem): Exclude<MainCategory, 'all'> {
+  const cat = (qa.category || '').toLowerCase();
+  const text = `${qa.category} ${qa.question}`.toLowerCase();
+
+  if (/算法|手撕|leetcode|力扣|编程题|代码题|复杂度|动态规划|dp|二叉树|链表|图论/.test(cat) || /算法手撕|手撕代码/.test(text)) {
+    return 'algorithm';
+  }
+  if (/实习/.test(cat) || (/实习/.test(qa.question) && /项目|经历|深挖/.test(cat))) {
+    return 'internship';
+  }
+  if (/项目/.test(cat)) {
+    return 'project';
+  }
+  if (/八股|基础|原理|专业|系统设计|网络|数据库|操作系统|框架/.test(cat)) {
+    return 'bagu';
+  }
+  if (/自我介绍|反问|行为|情景|hr/.test(cat)) {
+    return 'other';
+  }
+  // Fallback heuristics on question text
+  if (/实习/.test(qa.question)) return 'internship';
+  if (/项目|架构|模块/.test(qa.question)) return 'project';
+  return 'bagu';
+}
+
+export const CATEGORY_META: Record<
+  Exclude<MainCategory, 'all'>,
+  { label: string; short: string; color: string; badge: string; icon: typeof BookOpen }
+> = {
+  bagu: {
+    label: '八股 · 专业基础',
+    short: '八股',
+    color: 'text-indigo-700 bg-indigo-50 border-indigo-200',
+    badge: 'bg-indigo-100 text-indigo-700',
+    icon: BookOpen,
+  },
+  project: {
+    label: '项目 · 项目深挖',
+    short: '项目',
+    color: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+    badge: 'bg-emerald-100 text-emerald-700',
+    icon: FolderKanban,
+  },
+  internship: {
+    label: '实习 · 实习深挖',
+    short: '实习',
+    color: 'text-amber-700 bg-amber-50 border-amber-200',
+    badge: 'bg-amber-100 text-amber-700',
+    icon: Briefcase,
+  },
+  algorithm: {
+    label: '算法 · 算法手撕',
+    short: '算法',
+    color: 'text-rose-700 bg-rose-50 border-rose-200',
+    badge: 'bg-rose-100 text-rose-700',
+    icon: Code2,
+  },
+  other: {
+    label: '其他 · 自我介绍/行为/反问',
+    short: '其他',
+    color: 'text-slate-700 bg-slate-100 border-slate-200',
+    badge: 'bg-slate-200 text-slate-700',
+    icon: MessageCircle,
+  },
+};
+
+interface QuestionBankViewProps {
+  reviews: InterviewReview[];
+  onOpenReview: (reviewId: string) => void;
+}
+
+export default function QuestionBankView({ reviews, onOpenReview }: QuestionBankViewProps) {
+  const [activeCat, setActiveCat] = useState<MainCategory>('all');
+  const [weakOnly, setWeakOnly] = useState(false);
+  const [search, setSearch] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const allItems = useMemo<CategorizedQA[]>(() => {
+    const list: CategorizedQA[] = [];
+    for (const r of reviews) {
+      if (!r.analysis?.qaList) continue;
+      for (const qa of r.analysis.qaList) {
+        list.push({
+          qa,
+          reviewId: r.id,
+          company: r.company,
+          role: r.role,
+          round: r.round,
+          interviewDate: r.interviewDate,
+          bucket: classifyQA(qa),
+        });
+      }
+    }
+    return list;
+  }, [reviews]);
+
+  const stats = useMemo(() => {
+    const keys: Array<Exclude<MainCategory, 'all'>> = [
+      'bagu',
+      'project',
+      'internship',
+      'algorithm',
+      'other',
+    ];
+    return keys.map((k) => {
+      const subset = allItems.filter((x) => x.bucket === k);
+      const avg =
+        subset.length > 0
+          ? Math.round(subset.reduce((acc, x) => acc + (x.qa.score || 0), 0) / subset.length)
+          : null;
+      const weak = subset.filter((x) => (x.qa.score || 0) < 75).length;
+      return { key: k, count: subset.length, avg, weak };
+    });
+  }, [allItems]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return allItems.filter((item) => {
+      if (activeCat !== 'all' && item.bucket !== activeCat) return false;
+      if (weakOnly && (item.qa.score || 0) >= 75) return false;
+      if (!q) return true;
+      return (
+        item.qa.question.toLowerCase().includes(q) ||
+        item.company.toLowerCase().includes(q) ||
+        item.role.toLowerCase().includes(q) ||
+        item.qa.referenceAnswer.toLowerCase().includes(q) ||
+        item.qa.issues.some((i) => i.toLowerCase().includes(q))
+      );
+    });
+  }, [allItems, activeCat, weakOnly, search]);
+
+  function buildCategoryMarkdown() {
+    const buckets: Array<Exclude<MainCategory, 'all'>> =
+      activeCat === 'all' ? ['bagu', 'project', 'internship', 'algorithm', 'other'] : [activeCat];
+    const lines = [
+      `# 面试题库分类总结（八股 / 项目 / 实习 / 算法）`,
+      '',
+      `- **统计范围**：${reviews.filter((r) => r.analysis).length} 场面试，共 ${filtered.length} 道题${weakOnly ? '（仅薄弱题 <75 分）' : ''}`,
+      `- **导出日期**：${new Date().toISOString().slice(0, 10)}`,
+      '',
+    ];
+
+    for (const b of buckets) {
+      const items = filtered.filter((x) => x.bucket === b);
+      if (items.length === 0) continue;
+      lines.push(`## ${CATEGORY_META[b].label}（${items.length} 题）`);
+      lines.push('');
+      items.forEach((item, idx) => {
+        lines.push(
+          `### ${idx + 1}. ${item.qa.question}（${item.company}·${item.role}·${item.round}｜得分 ${item.qa.score}）`
+        );
+        lines.push(`- **我的回答**：${item.qa.candidateAnswerSummary}`);
+        if (item.qa.issues.length > 0) {
+          lines.push(`- **暴露问题**：${item.qa.issues.join('；')}`);
+        }
+        if (item.qa.improvements.length > 0) {
+          lines.push(`- **改进建议**：${item.qa.improvements.join('；')}`);
+        }
+        if (item.qa.referenceAnswer) {
+          lines.push(`- **参考高分回答**：\n> ${item.qa.referenceAnswer.replace(/\n/g, '\n> ')}`);
+        }
+        lines.push('');
+      });
+    }
+    return lines.join('\n');
+  }
+
+  function handleExportMd() {
+    const md = buildCategoryMarkdown();
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `面试分类题库总结-${new Date().toISOString().slice(0, 10)}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleCopy(text: string, key: string) {
+    await navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 p-6 text-white shadow-sm">
+        <div>
+          <div className="flex items-center gap-2">
+            <Layers className="h-5 w-5" />
+            <h1 className="text-xl font-bold">面试题库分类总结（八股 + 项目 + 实习 + 算法）</h1>
+          </div>
+          <p className="mt-1 text-sm text-indigo-100">
+            自动汇总你所有面试中的高频真题，按八股、项目、实习、算法四大核心板块归类复盘与专项刷题。
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExportMd}
+          disabled={filtered.length === 0}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-white/15 px-4 py-2 text-xs font-semibold text-white backdrop-blur-xs hover:bg-white/25 disabled:opacity-50"
+        >
+          <Download className="h-3.5 w-3.5" />
+          导出分类总结 .md
+        </button>
+      </div>
+
+      {/* 4 Core Category Summary Cards */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {stats.slice(0, 4).map((s) => {
+          const meta = CATEGORY_META[s.key];
+          const Icon = meta.icon;
+          const active = activeCat === s.key;
+          return (
+            <button
+              key={s.key}
+              type="button"
+              onClick={() => setActiveCat(active ? 'all' : s.key)}
+              className={`rounded-2xl border p-4 text-left transition ${
+                active
+                  ? 'border-indigo-500 bg-indigo-50/70 ring-2 ring-indigo-200'
+                  : 'border-slate-200 bg-white hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-bold ${meta.badge}`}>
+                  <Icon className="h-3.5 w-3.5" />
+                  {meta.short}
+                </span>
+                <span className="text-xs text-slate-400">
+                  均分 <strong className="text-slate-700">{s.avg ?? '--'}</strong>
+                </span>
+              </div>
+              <div className="mt-3 flex items-baseline justify-between">
+                <span className="text-2xl font-extrabold text-slate-900">{s.count} 题</span>
+                {s.weak > 0 && (
+                  <span className="text-xs font-medium text-rose-600">{s.weak} 题待补强</span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: 'all' as const, label: `全部 (${allItems.length})` },
+            { id: 'bagu' as const, label: `八股 (${stats[0].count})` },
+            { id: 'project' as const, label: `项目 (${stats[1].count})` },
+            { id: 'internship' as const, label: `实习 (${stats[2].count})` },
+            { id: 'algorithm' as const, label: `算法 (${stats[3].count})` },
+            { id: 'other' as const, label: `其他 (${stats[4].count})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveCat(tab.id)}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                activeCat === tab.id
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setWeakOnly((v) => !v)}
+            className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              weakOnly
+                ? 'border-rose-300 bg-rose-50 text-rose-700'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            只看薄弱题 (&lt;75分)
+          </button>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索题目关键词 / 公司..."
+              className="w-48 rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Question List */}
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center text-sm text-slate-400">
+          当前筛选条件下暂无题目。
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filtered.map((item, idx) => {
+            const meta = CATEGORY_META[item.bucket];
+            const copyId = `${item.reviewId}-${item.qa.id}`;
+            return (
+              <div
+                key={`${item.reviewId}-${item.qa.id}-${idx}`}
+                className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`rounded-md px-2 py-0.5 text-xs font-bold ${meta.badge}`}>
+                        {meta.short}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                        {item.company} · {item.role} · {item.round}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenReview(item.reviewId)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:underline"
+                      >
+                        查看原场复盘
+                        <ExternalLink className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900">{item.qa.question}</h3>
+                  </div>
+
+                  <span
+                    className={`shrink-0 rounded-xl border px-3 py-1 text-xs font-bold ${
+                      item.qa.score >= 85
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : item.qa.score >= 70
+                          ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                          : 'border-rose-200 bg-rose-50 text-rose-700'
+                    }`}
+                  >
+                    得分 {item.qa.score}
+                  </span>
+                </div>
+
+                <div className="mt-3 rounded-xl bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
+                  <span className="font-semibold text-slate-900">我的回答摘要：</span>
+                  {item.qa.candidateAnswerSummary}
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {item.qa.issues.length > 0 && (
+                    <div className="rounded-xl border border-rose-100 bg-rose-50/50 p-3">
+                      <div className="mb-1 flex items-center gap-1 text-xs font-bold text-rose-700">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        暴露的问题
+                      </div>
+                      <ul className="space-y-1 text-xs leading-relaxed text-rose-900">
+                        {item.qa.issues.map((issue, i) => (
+                          <li key={i}>• {issue}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {item.qa.improvements.length > 0 && (
+                    <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3">
+                      <div className="mb-1 flex items-center gap-1 text-xs font-bold text-indigo-700">
+                        <Lightbulb className="h-3.5 w-3.5" />
+                        改进建议
+                      </div>
+                      <ul className="space-y-1 text-xs leading-relaxed text-indigo-950">
+                        {item.qa.improvements.map((imp, i) => (
+                          <li key={i}>• {imp}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                {item.qa.referenceAnswer && (
+                  <div className="mt-3 rounded-xl border border-emerald-200/70 bg-emerald-50/40 p-3.5">
+                    <div className="mb-1 flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-800">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        参考高分回答
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(item.qa.referenceAnswer, copyId)}
+                        className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200 hover:bg-emerald-50"
+                      >
+                        {copiedKey === copyId ? (
+                          <>
+                            <Check className="h-3 w-3" />
+                            已复制
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            复制
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="whitespace-pre-line text-xs leading-relaxed text-emerald-950">
+                      {item.qa.referenceAnswer}
+                    </p>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
