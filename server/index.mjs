@@ -522,6 +522,39 @@ app.get('/api/reviews/:id', async (req, res) => {
   res.json(review);
 });
 
+// Bounded concurrency queue so batch-uploading 10+ videos never overwhelms ffmpeg or LLM relays
+const MAX_CONCURRENT_JOBS = 2;
+const activeJobs = new Set();
+const pendingQueue = [];
+
+async function enqueueAnalysisJob(reviewId) {
+  if (activeJobs.has(reviewId) || pendingQueue.includes(reviewId)) return;
+  pendingQueue.push(reviewId);
+  const queuePos = pendingQueue.length;
+  if (activeJobs.size >= MAX_CONCURRENT_JOBS) {
+    await updateReviewFields(reviewId, () => ({
+      status: 'analyzing',
+      progressMessage: `排队等待中（同时最多处理 ${MAX_CONCURRENT_JOBS} 场，当前排第 ${queuePos} 位）...`,
+      errorMessage: '',
+    }));
+  }
+  drainAnalysisQueue();
+}
+
+function drainAnalysisQueue() {
+  while (activeJobs.size < MAX_CONCURRENT_JOBS && pendingQueue.length > 0) {
+    const nextId = pendingQueue.shift();
+    if (!nextId || activeJobs.has(nextId)) continue;
+    activeJobs.add(nextId);
+    runAnalysisJob(nextId)
+      .catch((err) => console.error('Analysis job error:', err))
+      .finally(() => {
+        activeJobs.delete(nextId);
+        drainAnalysisQueue();
+      });
+  }
+}
+
 async function runAnalysisJob(reviewId) {
   const review = await getReviewById(reviewId);
   if (!review) return;
@@ -634,32 +667,46 @@ app.post('/api/reviews', upload.single('media'), async (req, res) => {
 
     await upsertReview(review);
 
-    // Kick off async analysis so large video uploads never time out HTTP
-    runAnalysisJob(id).catch((err) => {
-      console.error('Analysis job error:', err);
-    });
+    // Enqueue into bounded concurrency queue (max 2 simultaneous jobs)
+    await enqueueAnalysisJob(id);
 
-    res.status(201).json(review);
+    const latest = (await getReviewById(id)) || review;
+    res.status(201).json(latest);
   } catch (err) {
     res.status(500).json({ error: err.message || '创建复盘失败' });
   }
+});
+
+app.post('/api/reviews/retry-failed', async (_req, res) => {
+  const reviews = await loadReviews();
+  const failed = reviews.filter((r) => r.status === 'failed');
+  for (const r of failed) {
+    await updateReviewFields(r.id, () => ({
+      status: 'analyzing',
+      progressMessage: '已加入重试队列...',
+      errorMessage: '',
+      updatedAt: new Date().toISOString(),
+    }));
+    await enqueueAnalysisJob(r.id);
+  }
+  res.json({ ok: true, count: failed.length });
 });
 
 app.post('/api/reviews/:id/reanalyze', async (req, res) => {
   const review = await getReviewById(req.params.id);
   if (!review) return res.status(404).json({ error: '未找到该复盘记录' });
 
-  review.status = 'analyzing';
-  review.progressMessage = '正在重新启动 AI 复盘分析...';
-  review.errorMessage = '';
-  review.updatedAt = new Date().toISOString();
-  await upsertReview(review);
+  await updateReviewFields(review.id, () => ({
+    status: 'analyzing',
+    progressMessage: '正在重新启动 AI 复盘分析...',
+    errorMessage: '',
+    updatedAt: new Date().toISOString(),
+  }));
 
-  runAnalysisJob(review.id).catch((err) => {
-    console.error('Reanalysis job error:', err);
-  });
+  await enqueueAnalysisJob(review.id);
 
-  res.json(review);
+  const latest = (await getReviewById(review.id)) || review;
+  res.json(latest);
 });
 
 app.patch('/api/reviews/:id', async (req, res) => {

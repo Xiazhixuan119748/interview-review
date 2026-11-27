@@ -39,6 +39,13 @@ export async function reanalyzeReview(id: string): Promise<InterviewReview> {
   return handleResponse<InterviewReview>(res);
 }
 
+export async function retryAllFailedReviews(): Promise<{ ok: boolean; count: number }> {
+  const res = await fetch('/api/reviews/retry-failed', {
+    method: 'POST',
+  });
+  return handleResponse<{ ok: boolean; count: number }>(res);
+}
+
 export async function updateReview(
   id: string,
   patch: Partial<Pick<InterviewReview, 'company' | 'role' | 'round' | 'interviewDate' | 'notes'>> & {

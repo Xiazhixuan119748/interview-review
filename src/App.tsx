@@ -6,12 +6,19 @@ import {
   Layers,
   Loader2,
   Plus,
+  RefreshCw,
   Search,
   Settings,
   Video,
 } from 'lucide-react';
 import type { AppSettings, CandidateProfile, InterviewReview } from './types';
-import { deleteReview, fetchProfile, fetchReviews, fetchSettings } from './api';
+import {
+  deleteReview,
+  fetchProfile,
+  fetchReviews,
+  fetchSettings,
+  retryAllFailedReviews,
+} from './api';
 import NewReviewForm from './components/NewReviewForm';
 import ReviewDetail from './components/ReviewDetail';
 import SettingsModal from './components/SettingsModal';
@@ -53,6 +60,32 @@ export default function App() {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Auto-refresh sidebar statuses every 4s while any background review is still analyzing
+  const hasAnalyzing = useMemo(
+    () => reviews.some((r) => r.status === 'analyzing'),
+    [reviews]
+  );
+  useEffect(() => {
+    if (!hasAnalyzing) return;
+    const timer = window.setInterval(() => {
+      fetchReviews()
+        .then((list) => setReviews(list))
+        .catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [hasAnalyzing]);
+
+  const failedCount = useMemo(
+    () => reviews.filter((r) => r.status === 'failed').length,
+    [reviews]
+  );
+
+  const handleRetryAllFailed = useCallback(async () => {
+    await retryAllFailedReviews();
+    const list = await fetchReviews();
+    setReviews(list);
+  }, []);
 
   const filteredReviews = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -213,6 +246,17 @@ export default function App() {
               <div className="text-[11px] text-slate-500">平均表现分</div>
             </div>
           </div>
+
+          {failedCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRetryAllFailed}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              一键重试全部失败（{failedCount} 场，自动排队）
+            </button>
+          )}
 
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />

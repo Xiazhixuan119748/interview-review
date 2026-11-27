@@ -1026,66 +1026,83 @@ async function analyzeWithOpenAI(
     chatPayload.temperature = 0.3;
   }
 
-  const chatRes = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(chatPayload),
-  });
+  const runChatRequest = async () => {
+    const chatRes = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(chatPayload),
+    });
 
-  if (!chatRes.ok) {
-    const errText = await chatRes.text();
-    throw new Error(`大模型分析失败 (${chatRes.status}): ${errText.slice(0, 240)}`);
-  }
+    if (!chatRes.ok) {
+      const errText = await chatRes.text();
+      throw new Error(`大模型分析失败 (${chatRes.status}): ${errText.slice(0, 240)}`);
+    }
 
-  const contentType = (chatRes.headers.get('content-type') || '').toLowerCase();
-  let rawText = '';
+    const contentType = (chatRes.headers.get('content-type') || '').toLowerCase();
+    let text = '';
 
-  if (contentType.includes('text/event-stream') && chatRes.body) {
-    // Parse SSE stream so Cloudflare never hits 100s 524 timeout
-    const reader = chatRes.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let lastReportedLen = 0;
+    if (contentType.includes('text/event-stream') && chatRes.body) {
+      // Parse SSE stream so Cloudflare never hits 100s 524 timeout
+      const reader = chatRes.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let lastReportedLen = 0;
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
 
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr || dataStr === '[DONE]') continue;
-        try {
-          const chunk = JSON.parse(dataStr);
-          const delta = chunk.choices?.[0]?.delta?.content;
-          if (typeof delta === 'string') {
-            rawText += delta;
-            if (rawText.length - lastReportedLen >= 400) {
-              lastReportedLen = rawText.length;
-              onProgress(`AI 面试教练 (${model}) 正在实时撰写复盘报告（已生成 ${rawText.length} 字）...`);
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (!dataStr || dataStr === '[DONE]') continue;
+          try {
+            const chunk = JSON.parse(dataStr);
+            const delta = chunk.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string') {
+              text += delta;
+              if (text.length - lastReportedLen >= 400) {
+                lastReportedLen = text.length;
+                onProgress(`AI 面试教练 (${model}) 正在实时撰写复盘报告（已生成 ${text.length} 字）...`);
+              }
             }
+          } catch {
+            // ignore keep-alive or partial lines
           }
-        } catch {
-          // ignore keep-alive or partial lines
         }
       }
+    } else {
+      const chatJson = await chatRes.json();
+      text = chatJson.choices?.[0]?.message?.content || '';
     }
-  } else {
-    const chatJson = await chatRes.json();
-    rawText = chatJson.choices?.[0]?.message?.content || '';
-  }
 
-  if (!rawText.trim()) {
-    throw new Error('模型返回为空，请重试。');
+    if (!text.trim()) {
+      throw new Error('模型返回为空，请重试。');
+    }
+    return parseJsonResponse(text);
+  };
+
+  // Automatic 1-time retry on transient relay drops (empty stream / terminated / 5xx)
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      return await runChatRequest();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 2) {
+        onProgress(`中转流意外中断（${err.message.slice(0, 40)}），4 秒后自动重试第 ${attempt + 1} 次...`);
+        await sleep(4000);
+      }
+    }
   }
-  return parseJsonResponse(rawText);
+  throw lastErr;
 }
 
 async function analyzeWithDemo(review, onProgress) {
