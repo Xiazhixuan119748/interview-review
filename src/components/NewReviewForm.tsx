@@ -1,7 +1,10 @@
 import { useRef, useState } from 'react';
 import {
+  CheckCircle2,
   FileVideo,
+  Layers,
   Loader2,
+  Plus,
   Sparkles,
   UploadCloud,
   Video,
@@ -12,12 +15,53 @@ import { createReview } from '../api';
 import type { InterviewReview } from '../types';
 
 interface NewReviewFormProps {
-  onCreated: (review: InterviewReview) => void;
+  onCreated: (review: InterviewReview, selectNow?: boolean) => void;
   providerLabel: string;
   onOpenSettings: () => void;
 }
 
+interface BatchItem {
+  id: string;
+  file: File;
+  company: string;
+  role: string;
+  round: string;
+  interviewDate: string;
+  durationSeconds: number;
+  status: 'pending' | 'uploading' | 'done' | 'error';
+  error?: string;
+}
+
+function readMediaDuration(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement(file.type.startsWith('audio/') ? 'audio' : 'video');
+    el.preload = 'metadata';
+    el.onloadedmetadata = () => {
+      const dur = Number.isFinite(el.duration) ? Math.round(el.duration) : 0;
+      URL.revokeObjectURL(url);
+      resolve(dur);
+    };
+    el.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(0);
+    };
+    el.src = url;
+  });
+}
+
 const ROUNDS = ['一面', '二面', '三面', '技术终面', 'HR 面', '主管面', '模拟面试'];
+
+const QUICK_ROLES = [
+  'Agent开发',
+  '后端开发',
+  '测试/测开',
+  '前端开发',
+  '算法工程师',
+  '全栈开发',
+  '客户端开发',
+  '产品经理',
+];
 
 const ROLE_KEYWORDS = [
   '前端', '后端', '全栈', '客户端', '安卓', 'Android', 'iOS', '鸿蒙',
@@ -129,7 +173,67 @@ export default function NewReviewForm({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [autoParsedHint, setAutoParsedHint] = useState('');
+  const [batchItems, setBatchItems] = useState<BatchItem[]>([]);
+  const [batchProgressText, setBatchProgressText] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  function addFiles(fileList: FileList | File[]) {
+    const arr = Array.from(fileList).filter(
+      (f) => f.type.startsWith('video/') || f.type.startsWith('audio/') || /\.(mp4|webm|mov|mkv|mp3|wav|m4a|ogg)$/i.test(f.name)
+    );
+    if (arr.length === 0) return;
+
+    // If already in batch mode OR user selected 2+ files -> enter/append batch mode
+    if (batchItems.length > 0 || arr.length > 1 || (file && arr.length >= 1)) {
+      const existingSingle: File[] = file && batchItems.length === 0 ? [file] : [];
+      if (file) {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        setFile(null);
+        setPreviewUrl(null);
+        setDurationSeconds(0);
+        setAutoParsedHint('');
+      }
+      const today = new Date().toISOString().slice(0, 10);
+      const combined = [...existingSingle, ...arr];
+      const newItems: BatchItem[] = combined.map((f, idx) => {
+        const parsed = parseInterviewFilename(f.name);
+        return {
+          id: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          file: f,
+          company: parsed.company || '',
+          role: parsed.role || '',
+          round: parsed.round || '一面',
+          interviewDate: parsed.interviewDate || today,
+          durationSeconds: 0,
+          status: 'pending',
+        };
+      });
+      setBatchItems((prev) => [...prev, ...newItems]);
+      setError('');
+
+      // Read video durations asynchronously in the background
+      newItems.forEach((item) => {
+        readMediaDuration(item.file).then((dur) => {
+          if (dur > 0) {
+            setBatchItems((prev) =>
+              prev.map((x) => (x.id === item.id ? { ...x, durationSeconds: dur } : x))
+            );
+          }
+        });
+      });
+      return;
+    }
+
+    selectFile(arr[0]);
+  }
+
+  function updateBatchItem(id: string, patch: Partial<BatchItem>) {
+    setBatchItems((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }
+
+  function removeBatchItem(id: string) {
+    setBatchItems((prev) => prev.filter((item) => item.id !== id));
+  }
 
   function selectFile(nextFile: File) {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -168,19 +272,68 @@ export default function NewReviewForm({
     setPreviewUrl(null);
     setDurationSeconds(0);
     setAutoParsedHint('');
+    setBatchItems([]);
+    setBatchProgressText('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   }
 
   function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setDragging(false);
-    const dropped = e.dataTransfer.files?.[0];
-    if (dropped) {
-      selectFile(dropped);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      addFiles(e.dataTransfer.files);
+    }
+  }
+
+  async function handleBatchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+    const pending = batchItems.filter((item) => item.status !== 'done');
+    if (pending.length === 0) return;
+
+    setSubmitting(true);
+    let firstCreated: InterviewReview | null = null;
+    try {
+      for (let i = 0; i < pending.length; i += 1) {
+        const item = pending[i];
+        setBatchProgressText(`正在上传第 ${i + 1}/${pending.length} 个：${item.file.name}...`);
+        updateBatchItem(item.id, { status: 'uploading', error: undefined });
+        try {
+          const formData = new FormData();
+          formData.append('media', item.file);
+          formData.append('company', item.company.trim() || '未命名公司');
+          formData.append('role', item.role.trim() || '求职岗位');
+          formData.append('round', item.round || '一面');
+          formData.append('interviewDate', item.interviewDate || new Date().toISOString().slice(0, 10));
+          formData.append('notes', notes);
+          formData.append('transcript', '');
+          formData.append('durationSeconds', String(Math.round(item.durationSeconds)));
+          formData.append('sourceType', 'upload');
+
+          const created = await createReview(formData);
+          if (!firstCreated) firstCreated = created;
+          updateBatchItem(item.id, { status: 'done' });
+          onCreated(created, false);
+        } catch (err) {
+          updateBatchItem(item.id, {
+            status: 'error',
+            error: err instanceof Error ? err.message : '上传失败',
+          });
+        }
+      }
+      setBatchProgressText('');
+      if (firstCreated) {
+        onCreated(firstCreated, true);
+      }
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleSubmit(e: React.FormEvent) {
+    if (batchItems.length > 0) {
+      return handleBatchSubmit(e);
+    }
     e.preventDefault();
     setError('');
 
@@ -203,7 +356,7 @@ export default function NewReviewForm({
       formData.append('sourceType', mode);
 
       const created = await createReview(formData);
-      onCreated(created);
+      onCreated(created, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '提交失败，请检查后端服务是否运行。');
     } finally {
@@ -273,7 +426,157 @@ export default function NewReviewForm({
           </div>
 
           {mode === 'upload' ? (
-            !file ? (
+            batchItems.length > 0 ? (
+              <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/30 p-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="video/*,audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) addFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-indigo-900">
+                    <Layers className="h-4 w-4 text-indigo-600" />
+                    批量上传队列（共 {batchItems.length} 场面试，已自动从文件名识别公司与岗位）
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      继续添加视频
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={clearMedia}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      清空队列
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-white/80 px-3 py-2 text-[11px]">
+                  <span className="font-semibold text-slate-600">一键统一设岗位：</span>
+                  {QUICK_ROLES.map((qr) => (
+                    <button
+                      key={qr}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() =>
+                        setBatchItems((prev) =>
+                          prev.map((x) => (x.status === 'done' ? x : { ...x, role: qr }))
+                        )
+                      }
+                      className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700 transition hover:bg-indigo-100 hover:text-indigo-700 disabled:opacity-50"
+                    >
+                      {qr}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-2.5">
+                  {batchItems.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs"
+                    >
+                      <div className="mb-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                            #{idx + 1}
+                          </span>
+                          <span className="truncate text-xs font-semibold text-slate-800">
+                            {item.file.name}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-slate-400">
+                            {(item.file.size / 1024 / 1024).toFixed(1)} MB
+                            {item.durationSeconds > 0
+                              ? ` · ${Math.floor(item.durationSeconds / 60)}分${item.durationSeconds % 60}秒`
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {item.status === 'uploading' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              上传中
+                            </span>
+                          )}
+                          {item.status === 'done' && (
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              已提交分析
+                            </span>
+                          )}
+                          {item.status === 'error' && (
+                            <span className="text-xs font-medium text-rose-600">{item.error}</span>
+                          )}
+                          {!submitting && item.status !== 'done' && (
+                            <button
+                              type="button"
+                              onClick={() => removeBatchItem(item.id)}
+                              className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <input
+                          type="text"
+                          value={item.company}
+                          disabled={submitting}
+                          onChange={(e) => updateBatchItem(item.id, { company: e.target.value })}
+                          placeholder="公司名称"
+                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={item.role}
+                          disabled={submitting}
+                          onChange={(e) => updateBatchItem(item.id, { role: e.target.value })}
+                          placeholder="投递岗位"
+                          className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                        />
+                        <select
+                          value={item.round}
+                          disabled={submitting}
+                          onChange={(e) => updateBatchItem(item.id, { round: e.target.value })}
+                          className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                        >
+                          {ROUNDS.map((r) => (
+                            <option key={r} value={r}>
+                              {r}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="date"
+                          value={item.interviewDate}
+                          disabled={submitting}
+                          onChange={(e) =>
+                            updateBatchItem(item.id, { interviewDate: e.target.value })
+                          }
+                          className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : !file ? (
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -291,25 +594,37 @@ export default function NewReviewForm({
                 <input
                   ref={fileInputRef}
                   type="file"
+                  multiple
                   accept="video/*,audio/*"
                   className="hidden"
                   onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) selectFile(f);
+                    if (e.target.files && e.target.files.length > 0) addFiles(e.target.files);
+                    e.target.value = '';
                   }}
                 />
                 <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-600">
                   <UploadCloud className="h-6 w-6" />
                 </div>
                 <p className="text-sm font-semibold text-slate-800">
-                  点击选择或拖拽面试录屏 / 录音到此处
+                  点击选择或拖拽面试录屏 / 录音到此处（支持一次多选批量上传）
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  支持 MP4、WebM、MOV、MP3、WAV、M4A（最大 2GB）
+                  支持 MP4、WebM、MOV、MP3、WAV、M4A（单个最大 2GB，多选自动解析公司与岗位）
                 </p>
               </div>
             ) : (
               <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="video/*,audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files && e.target.files.length > 0) addFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <FileVideo className="h-5 w-5 shrink-0 text-indigo-600" />
@@ -323,14 +638,24 @@ export default function NewReviewForm({
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={clearMedia}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
-                    title="移除文件"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      追加更多(批量)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearMedia}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                      title="移除文件"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {previewUrl &&
@@ -365,7 +690,8 @@ export default function NewReviewForm({
           )}
         </section>
 
-        {/* Step 2: Interview Metadata */}
+        {/* Step 2: Interview Metadata (single mode only; batch mode edits inline per video) */}
+        {batchItems.length === 0 && (
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-slate-900">2. 填写面试基本信息</h2>
@@ -399,9 +725,25 @@ export default function NewReviewForm({
                 required
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder="例如：前端开发实习生 / Java 校招 / 产品经理"
+                placeholder="例如：Agent开发 / 后端开发 / 测试/测开"
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:outline-none"
               />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {QUICK_ROLES.map((qr) => (
+                  <button
+                    key={qr}
+                    type="button"
+                    onClick={() => setRole(qr)}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                      role === qr
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    {qr}
+                  </button>
+                ))}
+              </div>
             </div>
             <div>
               <label className="mb-1.5 block text-xs font-semibold text-slate-700">面试轮次</label>
@@ -461,6 +803,7 @@ export default function NewReviewForm({
             </details>
           </div>
         </section>
+        )}
 
         {error && (
           <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
@@ -469,6 +812,9 @@ export default function NewReviewForm({
         )}
 
         <div className="flex items-center justify-end gap-3">
+          {batchProgressText && (
+            <span className="text-xs font-medium text-indigo-600">{batchProgressText}</span>
+          )}
           <button
             type="submit"
             disabled={submitting}
@@ -477,12 +823,14 @@ export default function NewReviewForm({
             {submitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                正在上传并启动 AI 复盘...
+                {batchItems.length > 0 ? '正在依次上传并启动分析...' : '正在上传并启动 AI 复盘...'}
               </>
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
-                生成面经与 AI 深度复盘
+                {batchItems.length > 0
+                  ? `批量上传并开始 AI 复盘（${batchItems.filter((x) => x.status !== 'done').length} 场）`
+                  : '生成面经与 AI 深度复盘'}
               </>
             )}
           </button>

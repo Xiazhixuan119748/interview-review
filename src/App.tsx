@@ -70,10 +70,15 @@ export default function App() {
     [reviews, selectedId]
   );
 
-  const handleCreated = useCallback((created: InterviewReview) => {
-    setReviews((prev) => [created, ...prev]);
-    setSelectedId(created.id);
-    setActivePage('detail');
+  const handleCreated = useCallback((created: InterviewReview, selectNow = true) => {
+    setReviews((prev) => {
+      if (prev.some((r) => r.id === created.id)) return prev;
+      return [created, ...prev];
+    });
+    if (selectNow) {
+      setSelectedId(created.id);
+      setActivePage('detail');
+    }
   }, []);
 
   const handleUpdated = useCallback((updated: InterviewReview) => {
